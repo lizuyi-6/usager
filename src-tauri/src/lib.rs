@@ -116,8 +116,12 @@ async fn run_sync(app: &tauri::AppHandle) -> SyncResult {
     // Windows 上 npx 是 .cmd 脚本,必须经 cmd /C 调用;其他平台直接 npx。
     #[cfg(windows)]
     let mut cmd = {
+        // CREATE_NO_WINDOW:禁止弹出 cmd 控制台窗口(否则绿色版每 30 分钟/点同步都会闪黑窗)
+        // tokio::process::Command 自带 creation_flags(继承自 std::os::windows::process::CommandExt)
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let mut c = tokio::process::Command::new("cmd");
         c.arg("/C").arg("npx").arg("@vibe-cafe/vibe-usage").arg("sync");
+        c.creation_flags(CREATE_NO_WINDOW);
         c
     };
     #[cfg(not(windows))]
