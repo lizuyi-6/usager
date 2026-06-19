@@ -1,0 +1,4 @@
+# 锁定 MSVC 工具链:Tauri 官方只支持 MSVC。
+# MinGW (gnu) 工具链链接 Tauri 会报 "export ordinal too large"(ld.exe ordinal 上限撑爆)。
+[toolchain]
+channel = "1.90.0-x86_64-pc-windows-msvc"
