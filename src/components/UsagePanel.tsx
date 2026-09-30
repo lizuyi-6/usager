@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   getUsage,
   sliceUsage,
@@ -8,29 +7,15 @@ import {
   type UsageBucket,
   type UsageSession,
   type UsageSlice,
-} from "../lib/quota";
-
-async function startDrag() {
-  try {
-    await getCurrentWindow().startDragging();
-  } catch {
-    /* ignore */
-  }
-}
-
-function usd(n: number): string {
-  if (n >= 1000) return `$${(n / 1000).toFixed(2)}k`;
-  return `$${n.toFixed(2)}`;
-}
-function tokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(0)}K`;
-  return `${n}`;
-}
-function mins(n: number): string {
-  if (n >= 60) return `${(n / 60).toFixed(1)}h`;
-  return `${n}m`;
-}
+} from "../lib/usage";
+import { count, mins, tokens, usd } from "../lib/format";
+import { WidgetHeader } from "./WidgetHeader";
+import { MiniBars } from "./MiniBars";
+import Aurora from "./fx/Aurora";
+import Reveal from "./fx/Reveal";
+import GradientText from "./fx/GradientText";
+import ShinyText from "./fx/ShinyText";
+import type { ThemeDef } from "../theme";
 
 type RangeKey = "1" | "3" | "7" | "0";
 const RANGES: { key: RangeKey; label: string; days: number }[] = [
@@ -39,72 +24,6 @@ const RANGES: { key: RangeKey; label: string; days: number }[] = [
   { key: "7", label: "7天", days: 7 },
   { key: "0", label: "全部", days: 0 },
 ];
-
-/** 每日成本柱状图 */
-function CostTrend({ days }: { days: { key: string; estimatedCost: number }[] }) {
-  if (days.length < 2) return <div className="trend-empty">数据积累中…</div>;
-  const w = 360;
-  const h = 56;
-  const max = Math.max(...days.map((d) => d.estimatedCost), 0.01);
-  const barW = (w / days.length) * 0.7;
-  const gap = (w / days.length) * 0.3;
-  return (
-    <svg className="usage-trend" width={w} height={h} viewBox={`0 0 ${w} ${h}`}>
-      {days.map((d, i) => {
-        const bh = (d.estimatedCost / max) * (h - 14);
-        const x = i * (barW + gap) + gap / 2;
-        const y = h - bh - 12;
-        const hot = d.estimatedCost / max > 0.66;
-        return (
-          <g key={d.key}>
-            <rect x={x} y={y} width={barW} height={Math.max(bh, 1)} rx={1.5}
-              fill={hot ? "var(--warn)" : "var(--accent)"} />
-            <text x={x + barW / 2} y={h - 2} textAnchor="middle" fontSize="7" fill="var(--text-tertiary)">
-              {d.key.slice(5)}
-            </text>
-          </g>
-        );
-      })}
-    </svg>
-  );
-}
-
-/** 24 小时活跃分布柱状图 */
-function HourChart({ hours, peak }: { hours: { hour: number; minutes: number }[]; peak: number | null }) {
-  const w = 360;
-  const h = 56;
-  const max = Math.max(...hours.map((d) => d.minutes), 0.01);
-  const barW = (w / 24) * 0.7;
-  const gap = (w / 24) * 0.3;
-  return (
-    <div>
-      <svg className="usage-trend" width={w} height={h} viewBox={`0 0 ${w} ${h}`}>
-        {hours.map((d) => {
-          const bh = (d.minutes / max) * (h - 14);
-          const x = d.hour * (barW + gap) + gap / 2;
-          const y = h - bh - 10;
-          const isPeak = peak !== null && d.hour === peak;
-          return (
-            <g key={d.hour}>
-              <rect x={x} y={y} width={barW} height={Math.max(bh, 0.5)} rx={1}
-                fill={isPeak ? "var(--accent)" : "rgba(255,255,255,0.25)"} />
-              {(d.hour % 6 === 0) && (
-                <text x={x + barW / 2} y={h - 1} textAnchor="middle" fontSize="7" fill="var(--text-tertiary)">
-                  {d.hour}
-                </text>
-              )}
-            </g>
-          );
-        })}
-      </svg>
-      {peak !== null && (
-        <p className="hint" style={{ marginTop: 4 }}>
-          最活跃:<b>{peak}:00–{peak}:59</b>({mins(hours[peak]?.minutes ?? 0)})
-        </p>
-      )}
-    </div>
-  );
-}
 
 /** sync 进度弹窗:转圈 + 实时日志行;失败时变错误态 + 重试。 */
 function SyncDialog({
@@ -179,9 +98,11 @@ function SyncDialog({
 
 export function UsagePanel({
   opacity,
+  theme,
   onClose,
 }: {
   opacity: number;
+  theme: ThemeDef;
   onClose: () => void;
 }) {
   // 只持有"全量明细"+ 元数据。切换时间范围不发请求,纯本地切片。
@@ -310,36 +231,48 @@ export function UsagePanel({
     ? `已同步 ${new Date(syncedAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`
     : "";
 
+  // 24h 活跃分布:峰值柱高亮,每 6 小时一个底部标注
+  const hourBars = (slice?.byHour ?? []).map((d) => ({
+    key: `h${d.hour}`,
+    value: d.minutes,
+    fill: slice?.peakHour === d.hour ? "var(--accent)" : "var(--track)",
+    label: d.hour % 6 === 0 ? `${d.hour}` : undefined,
+  }));
+  // 每日成本:超峰值 66% 的柱用 warn 色
+  const dayMax = Math.max(...(slice?.byDay ?? []).map((d) => d.estimatedCost), 0.01);
+  const dayBars = (slice?.byDay ?? []).map((d) => ({
+    key: d.key,
+    value: d.estimatedCost,
+    fill: d.estimatedCost / dayMax > 0.66 ? "var(--warn)" : "var(--accent)",
+    label: d.key.slice(5),
+  }));
+
   return (
     <div
       className="usage-panel"
       style={{ "--card-opacity": opacity } as Record<string, number>}
     >
-      <header
-        className="widget-header"
-        data-tauri-drag-region
-        onMouseDown={() => startDrag()}
-      >
-        <span className="brand">用量统计</span>
-        {syncedText && <span className="usage-synced">{syncedText}</span>}
-        <button
-          className="refresh"
-          onMouseDown={(e) => e.stopPropagation()}
-          onClick={() => doSync()}
-          disabled={loading}
-          title="刷新"
-        >
-          {loading ? "…" : "↻"}
-        </button>
-        <button
-          className="refresh"
-          onMouseDown={(e) => e.stopPropagation()}
-          onClick={onClose}
-          title="返回"
-        >
-          ✕
-        </button>
-      </header>
+      <div className="fx-aurora" aria-hidden>
+        <Aurora
+          colorStops={theme.stops}
+          lightMode={theme.light}
+          amplitude={0.5}
+          blend={0.42}
+          speed={0.6}
+        />
+      </div>
+      <WidgetHeader
+        title="用量统计"
+        middle={syncedText && (
+          <span className="usage-synced">
+            <ShinyText text={syncedText} color="var(--faint)" shineColor="var(--accent)" speed={4} />
+          </span>
+        )}
+        buttons={[
+          { icon: loading ? "…" : "↻", title: "刷新", onClick: () => doSync(), disabled: loading },
+          { icon: "✕", title: "返回", onClick: onClose },
+        ]}
+      />
 
       {/* 时间范围筛选 */}
       <div className="usage-ranges">
@@ -362,22 +295,31 @@ export function UsagePanel({
       {slice && (
         <div className="usage-body">
           {/* 总览 */}
-          <div className="usage-overview">
-            <div className="usage-stat">
-              <span className="usage-stat-label">总成本</span>
-              <span className="usage-stat-value usage-cost">{usd(totalCost)}</span>
+          <Reveal>
+            <div className="usage-overview">
+              <div className="usage-stat">
+                <span className="usage-stat-label">总成本</span>
+                <span className="usage-stat-value">
+                  <GradientText
+                    colors={["var(--accent)", "var(--accent2)", "var(--accent)"]}
+                    animationSpeed={5}
+                  >
+                    {usd(totalCost)}
+                  </GradientText>
+                </span>
+              </div>
+              <div className="usage-stat">
+                <span className="usage-stat-label">总 Token</span>
+                <span className="usage-stat-value">{tokens(totalTokens)}</span>
+              </div>
             </div>
-            <div className="usage-stat">
-              <span className="usage-stat-label">总 Token</span>
-              <span className="usage-stat-value">{tokens(totalTokens)}</span>
-            </div>
-          </div>
+          </Reveal>
 
           {/* 会话统计 */}
           <div className="usage-overview">
             <div className="usage-stat">
               <span className="usage-stat-label">会话</span>
-              <span className="usage-stat-value usage-stat-sm">{slice.sessionCount}</span>
+              <span className="usage-stat-value usage-stat-sm">{count(slice.sessionCount)}</span>
             </div>
             <div className="usage-stat">
               <span className="usage-stat-label">活跃时长</span>
@@ -385,20 +327,29 @@ export function UsagePanel({
             </div>
             <div className="usage-stat">
               <span className="usage-stat-label">消息</span>
-              <span className="usage-stat-value usage-stat-sm">{tokens(slice.totalMessages)}</span>
+              <span className="usage-stat-value usage-stat-sm">{count(slice.totalMessages)}</span>
             </div>
           </div>
 
           {/* 24 小时活跃分布 */}
           <section>
             <div className="sec-title">活跃时段</div>
-            <HourChart hours={slice.byHour} peak={slice.peakHour} />
+            <MiniBars bars={hourBars} />
+            {slice.peakHour !== null && (
+              <p className="hint" style={{ marginTop: 4 }}>
+                最活跃:<b>{slice.peakHour}:00–{slice.peakHour}:59</b>({mins(slice.byHour[slice.peakHour]?.minutes ?? 0)})
+              </p>
+            )}
           </section>
 
           {/* 每日成本趋势 */}
           <section>
             <div className="sec-title">每日成本</div>
-            <CostTrend days={slice.byDay} />
+            {slice.byDay.length < 2 ? (
+              <div className="trend-empty">数据积累中…</div>
+            ) : (
+              <MiniBars bars={dayBars} />
+            )}
           </section>
 
           {/* 按模型 */}

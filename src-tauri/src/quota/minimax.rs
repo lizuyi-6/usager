@@ -2,9 +2,13 @@
 //! GET https://{api.minimaxi.com|api.minimax.io}/v1/api/openplatform/coding_plan/remains, Bearer 鉴权。
 //! 返回 model_remains:5h 窗口(current_interval_*)+ 周限额(current_weekly_*)。
 //! 注意:usage_count 字段是"剩余量",需反转为已用百分比。
-use super::{now_millis, millis_to_iso8601, CredentialStatus, QuotaTier, SubscriptionQuota};
+use super::{
+    fetch_error_to_quota, json_or_err, millis_to_iso8601, now_millis, CredentialStatus, QuotaTier,
+    SubscriptionQuota,
+};
 use serde_json::Value;
 
+/// 查询 MiniMax 额度。失败时返回 success:false 的结构(不 panic、不 Result 抛错)。
 pub async fn query_minimax(api_key: &str) -> SubscriptionQuota {
     if api_key.trim().is_empty() {
         return SubscriptionQuota::not_found("minimax");
@@ -12,66 +16,38 @@ pub async fn query_minimax(api_key: &str) -> SubscriptionQuota {
     // 优先国际站,失败再中国站(cc-switch 按 base_url 区分;这里两站都试)
     for domain in ["api.minimax.io", "api.minimaxi.com"] {
         let url = format!("https://{domain}/v1/api/openplatform/coding_plan/remains");
-        let client = match reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .build()
+        let text = match super::http::fetch_text(super::http::ApiRequest {
+            method: reqwest::Method::GET,
+            url,
+            headers: vec![
+                ("Authorization", format!("Bearer {api_key}")),
+                ("Content-Type", "application/json".to_string()),
+            ],
+            timeout_secs: 10,
+            body: None,
+        })
+        .await
         {
-            Ok(c) => c,
-            Err(e) => return minimax_err(format!("HTTP client build failed: {e}")),
+            Ok(t) => t,
+            // 此站网络失败,试另一站;其余错误(凭据/HTTP 状态)直接返回
+            Err(super::http::FetchError::Network(_)) => continue,
+            Err(e) => return fetch_error_to_quota("minimax", e),
         };
-        let resp = match client
-            .get(&url)
-            .header("Authorization", format!("Bearer {api_key}"))
-            .header("Content-Type", "application/json")
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(_) => continue, // 此站网络失败,试另一站
-        };
-        let status = resp.status();
-        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-            return SubscriptionQuota {
-                provider: "minimax".into(),
-                credential_status: CredentialStatus::Expired,
-                credential_message: None,
-                success: false, tiers: vec![], extra_usage: None,
-                error: Some(format!("Authentication failed (HTTP {status})")),
-                queried_at: Some(now_millis()),
-            };
-        }
-        if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            return minimax_err(format!("API error (HTTP {status}): {body}"));
-        }
-        let body: Value = match resp.json().await {
+        let body = match json_or_err(&text) {
             Ok(v) => v,
-            Err(e) => return minimax_err(format!("Failed to parse response: {e}")),
+            Err(msg) => return SubscriptionQuota::error("minimax", msg),
         };
         // 业务级错误
         if let Some(base) = body.get("base_resp") {
             let code = base.get("status_code").and_then(|v| v.as_i64()).unwrap_or(-1);
             if code != 0 {
                 let msg = base.get("status_msg").and_then(|v| v.as_str()).unwrap_or("unknown");
-                return minimax_err(format!("API error (code {code}): {msg}"));
+                return SubscriptionQuota::error("minimax", format!("API error (code {code}): {msg}"));
             }
         }
         return parse_minimax(&body);
     }
-    minimax_err("All MiniMax endpoints unreachable".into())
-}
-
-fn minimax_err(msg: String) -> SubscriptionQuota {
-    SubscriptionQuota {
-        provider: "minimax".into(),
-        credential_status: CredentialStatus::Valid,
-        credential_message: None,
-        success: false,
-        tiers: vec![],
-        extra_usage: None,
-        error: Some(msg),
-        queried_at: Some(now_millis()),
-    }
+    SubscriptionQuota::error("minimax", "All MiniMax endpoints unreachable".into())
 }
 
 fn parse_minimax(body: &Value) -> SubscriptionQuota {

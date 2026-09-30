@@ -131,6 +131,17 @@ fn err(provider: &str, msg: String) -> UsageSummary {
     s
 }
 
+/// 共用 HTTP 管道错误 → UsageSummary 失败结构。
+fn fetch_error_to_usage(provider: &str, e: super::http::FetchError) -> UsageSummary {
+    use super::http::FetchError;
+    match e {
+        FetchError::Auth { code, .. } => err(provider, format!("Authentication failed (HTTP {code})")),
+        FetchError::Status { code, body } => err(provider, format!("API error (HTTP {code}): {body}")),
+        FetchError::Network(msg) => err(provider, format!("Network error: {msg}")),
+        FetchError::Build(msg) => err(provider, format!("HTTP client build failed: {msg}")),
+    }
+}
+
 /// 把原始 buckets + sessions 聚合成汇总(纯函数,可单测;不触网)。
 /// buckets 用于成本/token/趋势切片;sessions 明细一并带出供前端切片 24h 分布。
 pub fn summarize(
@@ -234,41 +245,29 @@ pub async fn query_vibeusage(api_key: &str, days: u32) -> UsageSummary {
         s.error = Some("VibeUsage API key not configured".to_string());
         return s;
     }
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => return err(provider, format!("HTTP client build failed: {e}")),
-    };
     let url = if days > 0 {
         format!("{ENDPOINT}?days={days}")
     } else {
         ENDPOINT.to_string()
     };
-    let resp = match client
-        .get(&url)
-        .header("Authorization", format!("Bearer {api_key}"))
-        .header("Accept", "application/json")
-        .send()
-        .await
+    let text = match super::http::fetch_text(super::http::ApiRequest {
+        method: reqwest::Method::GET,
+        url,
+        headers: vec![
+            ("Authorization", format!("Bearer {api_key}")),
+            ("Accept", "application/json".to_string()),
+        ],
+        timeout_secs: 15,
+        body: None,
+    })
+    .await
     {
-        Ok(r) => r,
-        Err(e) => return err(provider, format!("Network error: {e}")),
+        Ok(t) => t,
+        Err(e) => return fetch_error_to_usage(provider, e),
     };
-    let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        let mut s = UsageSummary::empty(provider);
-        s.error = Some(format!("Authentication failed (HTTP {status})"));
-        return s;
-    }
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return err(provider, format!("API error (HTTP {status}): {body}"));
-    }
-    let body: Value = match resp.json().await {
+    let body = match super::json_or_err(&text) {
         Ok(v) => v,
-        Err(e) => return err(provider, format!("Failed to parse response: {e}")),
+        Err(msg) => return err(provider, msg),
     };
     parse_vibeusage_body(provider, &body)
 }

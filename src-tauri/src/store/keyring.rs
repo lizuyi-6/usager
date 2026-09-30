@@ -29,6 +29,12 @@ pub fn get_key(provider: &str) -> R<Option<String>> {
     }
 }
 
+/// 读凭据并把存储层错误转成统一的失败文案。
+/// 各查询命令的 keyring 前奏共用此入口(错误直接进结果结构的 error 字段)。
+pub fn get_credential(provider: &str) -> Result<Option<String>, String> {
+    get_key(provider).map_err(|e| format!("credential store error: {e}"))
+}
+
 /// 删除某厂商的 api key。
 pub fn delete_key(provider: &str) -> R<()> {
     match entry(provider)?.delete_credential() {

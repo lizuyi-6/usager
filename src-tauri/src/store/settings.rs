@@ -13,6 +13,14 @@ pub struct WindowSize {
     pub h: u32,
 }
 
+/// 桌宠窗口在屏幕上的位置(物理像素)。None = 默认主屏右下角。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PetPosition {
+    pub x: i32,
+    pub y: i32,
+}
+
 /// 应用设置(默认值见 Default:轮询 5 分钟、告警阈值 90%、可选功能全关)。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -46,6 +54,14 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// 是否已提示过"已最小化到托盘"(仅首次提示,避免每次都弹)。true=已提示过。
     pub tray_hint_shown: bool,
+    /// 桌宠开关(默认开;随应用启动显示,托盘可临时隐藏)。
+    pub pet_enabled: bool,
+    /// 桌宠缩放(1.0 = 原始 192×208 精灵)。
+    pub pet_scale: f32,
+    /// 桌宠随机漫步(默认开)。
+    pub pet_wander: bool,
+    /// 桌宠上次拖拽后的位置(物理像素);重启恢复。
+    pub pet_position: Option<PetPosition>,
 }
 
 impl Default for Settings {
@@ -65,16 +81,16 @@ impl Default for Settings {
             usage_sync_interval_sec: 1800,
             close_to_tray: true,
             tray_hint_shown: false,
+            pet_enabled: true,
+            pet_scale: 1.0,
+            pet_wander: true,
+            pet_position: None,
         }
     }
 }
 
 fn settings_path() -> std::path::PathBuf {
-    let dir = dirs::config_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("mytome");
-    let _ = std::fs::create_dir_all(&dir);
-    dir.join("settings.json")
+    super::data_dir().join("settings.json")
 }
 
 pub fn load() -> Settings {

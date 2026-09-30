@@ -1,0 +1,64 @@
+/* 桌宠窗口独立样式:透明底 + 精灵画布 + 气泡。不引入 App.css,自带所需变量。 */
+:root {
+  --bg: #1b1e27;
+  --border: rgba(255, 255, 255, 0.14);
+  --text-primary: #f3f4f6;
+  --text-secondary: #9ca3af;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  overflow: hidden;
+}
+
+#root {
+  position: fixed;
+  inset: 0;
+}
+
+.pet-root {
+  position: absolute;
+  inset: 0;
+  user-select: none;
+}
+
+/* 精灵画布贴底居中,是整个窗口唯一的交互区 */
+.pet-sprite {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  cursor: grab;
+}
+
+.pet-sprite.dragging {
+  cursor: grabbing;
+}
+
+/* 气泡悬在精灵头顶上方(208px*倍率为精灵区高度) */
+.pet-bubble {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(208px * var(--pet-scale) + 8px);
+  max-width: calc(192px * var(--pet-scale) - 8px);
+  background: rgba(27, 30, 39, 0.92);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.6;
+  padding: 6px 10px;
+  white-space: pre-line;
+  text-align: center;
+  pointer-events: none;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+}
+
+.pet-bubble .pet-bubble-hint {
+  color: var(--text-secondary);
+  font-size: 11px;
+}

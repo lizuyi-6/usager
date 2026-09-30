@@ -16,11 +16,7 @@ pub struct HistoryPoint {
 }
 
 fn db_path() -> std::path::PathBuf {
-    let dir = dirs::config_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("mytome");
-    let _ = std::fs::create_dir_all(&dir);
-    dir.join("history.db")
+    super::data_dir().join("history.db")
 }
 
 /// 全局连接(Mutex 包裹,单线程访问;轮询频率低,足够)。
@@ -56,7 +52,7 @@ pub fn insert_snapshot(provider: &str, tiers: &[QuotaTier]) -> R<()> {
         "INSERT INTO snapshots (provider, tier, utilization, queried_at) VALUES (?1,?2,?3,?4)",
     )?;
     for t in tiers {
-        stmt.execute([provider, &t.name, &t.utilization.to_string(), &now.to_string()])?;
+        stmt.execute(rusqlite::params![provider, &t.name, t.utilization, now])?;
     }
     Ok(())
 }
@@ -69,7 +65,7 @@ pub fn trend(provider: &str, tier: &str, limit: u32) -> R<Vec<HistoryPoint>> {
          WHERE provider=?1 AND tier=?2
          ORDER BY queried_at DESC LIMIT ?3",
     )?;
-    let mut rows = stmt.query([provider, tier, &limit.to_string()])?;
+    let mut rows = stmt.query(rusqlite::params![provider, tier, i64::from(limit)])?;
     let mut pts = Vec::new();
     while let Some(r) = rows.next()? {
         pts.push(HistoryPoint {
@@ -87,7 +83,7 @@ pub fn purge_old() -> R<()> {
     let c = conn()?;
     c.execute(
         "DELETE FROM snapshots WHERE queried_at < ?1",
-        [&cutoff.to_string()],
+        rusqlite::params![cutoff],
     )?;
     Ok(())
 }

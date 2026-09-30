@@ -7,23 +7,13 @@
 //!   - TOKENS_LIMIT number=5  → 5 小时窗口(cc-switch: 对)
 //!   - TOKENS_LIMIT number=1  → 周限额 (cc-switch: 误标成"5小时")
 //!   - TIME_LIMIT             → MCP 月度  (cc-switch: 直接跳过)
-use super::{millis_to_iso8601, now_millis, CredentialStatus, QuotaTier, SubscriptionQuota};
+use super::{
+    fetch_error_to_quota, json_or_err, millis_to_iso8601, now_millis, CredentialStatus, QuotaTier,
+    SubscriptionQuota,
+};
 use serde_json::Value;
 
 const ENDPOINT: &str = "https://api.z.ai/api/monitor/usage/quota/limit";
-
-fn error_quota(msg: String) -> SubscriptionQuota {
-    SubscriptionQuota {
-        provider: "zhipu".to_string(),
-        credential_status: CredentialStatus::Valid,
-        credential_message: None,
-        success: false,
-        tiers: vec![],
-        extra_usage: None,
-        error: Some(msg),
-        queried_at: Some(now_millis()),
-    }
-}
 
 /// 解析智谱 monitor 接口返回的 JSON(纯函数,可单测;不触网)。
 pub fn parse_zhipu_body(body: &Value) -> SubscriptionQuota {
@@ -33,11 +23,16 @@ pub fn parse_zhipu_body(body: &Value) -> SubscriptionQuota {
             .get("msg")
             .and_then(|v| v.as_str())
             .unwrap_or("Unknown error");
-        return error_quota(format!("Zhipu API error: {msg}"));
+        return SubscriptionQuota::error("zhipu", format!("Zhipu API error: {msg}"));
     }
     let data = match body.get("data") {
         Some(d) => d,
-        None => return error_quota("Missing 'data' field in Zhipu response".to_string()),
+        None => {
+            return SubscriptionQuota::error(
+                "zhipu",
+                "Missing 'data' field in Zhipu response".to_string(),
+            )
+        }
     };
 
     let level = data
@@ -86,49 +81,31 @@ pub fn parse_zhipu_body(body: &Value) -> SubscriptionQuota {
     }
 }
 
-/// 查询智谱额度(reqwest HTTP)。失败时返回 success:false 的结构(不 panic、不 Result 抛错)。
+/// 查询智谱额度。失败时返回 success:false 的结构(不 panic、不 Result 抛错)。
 pub async fn query_zhipu(api_key: &str) -> SubscriptionQuota {
     if api_key.trim().is_empty() {
         return SubscriptionQuota::not_found("zhipu");
     }
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
+    let text = match super::http::fetch_text(super::http::ApiRequest {
+        method: reqwest::Method::GET,
+        url: ENDPOINT.to_string(),
+        headers: vec![
+            // 智谱鉴权:Authorization 直接放 api_key,不加 Bearer 前缀
+            ("Authorization", api_key.to_string()),
+            ("Content-Type", "application/json".to_string()),
+            ("Accept-Language", "en-US,en".to_string()),
+        ],
+        timeout_secs: 10,
+        body: None,
+    })
+    .await
     {
-        Ok(c) => c,
-        Err(e) => return error_quota(format!("HTTP client build failed: {e}")),
+        Ok(t) => t,
+        Err(e) => return fetch_error_to_quota("zhipu", e),
     };
-    let resp = match client
-        .get(ENDPOINT)
-        .header("Authorization", api_key) // 智谱不加 Bearer 前缀
-        .header("Content-Type", "application/json")
-        .header("Accept-Language", "en-US,en")
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => return error_quota(format!("Network error: {e}")),
-    };
-    let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        return SubscriptionQuota {
-            provider: "zhipu".to_string(),
-            credential_status: CredentialStatus::Expired,
-            credential_message: None,
-            success: false,
-            tiers: vec![],
-            extra_usage: None,
-            error: Some(format!("Authentication failed (HTTP {status})")),
-            queried_at: Some(now_millis()),
-        };
-    }
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return error_quota(format!("API error (HTTP {status}): {body}"));
-    }
-    let body: Value = match resp.json().await {
+    let body = match json_or_err(&text) {
         Ok(v) => v,
-        Err(e) => return error_quota(format!("Failed to parse response: {e}")),
+        Err(msg) => return SubscriptionQuota::error("zhipu", msg),
     };
     parse_zhipu_body(&body)
 }
